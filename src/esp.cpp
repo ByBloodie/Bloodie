@@ -200,11 +200,15 @@ static ImU32 hp_color(float hp, float max_hp) {
 }
 
 static bool is_on_screen(const Matrix4& vm, Vec3 w, Vec2 screen) {
-
+    // Single matrix pass (world_to_screen would repeat the transform).
     float cw = vm[12]*w.x + vm[13]*w.y + vm[14]*w.z + vm[15];
-    if (cw <= 0.f) return false;
-    Vec2 s = world_to_screen(vm, w, screen.x, screen.y);
-    return s.x >= 0.f && s.x <= screen.x && s.y >= 0.f && s.y <= screen.y;
+    if (cw < 0.01f) return false;
+    float inv = 1.f / cw;
+    float ndc_x = (vm[0]*w.x + vm[1]*w.y + vm[2]*w.z + vm[3]) * inv;
+    float ndc_y = (vm[4]*w.x + vm[5]*w.y + vm[6]*w.z + vm[7]) * inv;
+    float sx = (1.f + ndc_x) * screen.x * 0.5f;
+    float sy = (1.f - ndc_y) * screen.y * 0.5f;
+    return sx >= 0.f && sx <= screen.x && sy >= 0.f && sy <= screen.y;
 }
 
 static void draw_offscreen_arrow(ImDrawList* dl, const Matrix4& vm, Vec3 w, Vec2 screen, ImU32 col) {
@@ -268,6 +272,15 @@ void render(ImDrawList* dl, const std::vector<PlayerInfo>& players,
     ImVec2    tgt_screen{};
     bool      tgt_found = false;
 
+    // Colors only depend on the config, so convert them once per frame.
+    const ImU32 def_box_col  = to_u32(cfg.col_box);
+    const ImU32 def_name_col = to_u32(cfg.col_name);
+    const ImU32 def_line_col = to_u32(cfg.col_line);
+    const ImU32 fill_col     = to_u32(cfg.col_box_fill);
+    const ImU32 head_col     = to_u32(cfg.col_head);
+    const ImU32 fill_top     = (fill_col & 0x00FFFFFF) |
+                               ((ImU32)((((fill_col >> 24) & 0xFF) * 40) / 255) << 24);
+
     for (const auto& p : players) {
         if (!p.valid) continue;
         if (cfg.esp_team_check && p.team_ptr && p.team_ptr == g_local_team.load()) continue;
@@ -278,7 +291,7 @@ void render(ImDrawList* dl, const std::vector<PlayerInfo>& players,
 
         if (!is_on_screen(vm, p.position, screen)) {
             if (cfg.draw_arrows) {
-                ImU32 acol = to_u32(cfg.col_box);
+                ImU32 acol = def_box_col;
                 if (p.role == 1)      acol = IM_COL32(255, 30, 30, 255);
                 else if (p.role == 2) acol = IM_COL32(30, 120, 255, 255);
                 draw_offscreen_arrow(dl, vm, p.position, screen, acol);
@@ -332,9 +345,9 @@ void render(ImDrawList* dl, const std::vector<PlayerInfo>& players,
         float bw = br.x - tl.x;
         float bh = br.y - tl.y;
 
-        ImU32 box_col  = to_u32(cfg.col_box);
-        ImU32 name_col = to_u32(cfg.col_name);
-        ImU32 line_col = to_u32(cfg.col_line);
+        ImU32 box_col  = def_box_col;
+        ImU32 name_col = def_name_col;
+        ImU32 line_col = def_line_col;
 
         if (p.role == 1) {
             box_col  = IM_COL32(255, 30, 30, 255);
@@ -363,9 +376,6 @@ void render(ImDrawList* dl, const std::vector<PlayerInfo>& players,
             line_col = box_col;
         }
 
-        ImU32 fill_col = to_u32(cfg.col_box_fill);
-        ImU32 head_col = to_u32(cfg.col_head);
-
         bool is_target = cfg.esp_target_line && aim_tgt && p.player_ptr == aim_tgt;
         if (is_target) {
             tgt_screen = { (tl.x + br.x) * 0.5f, (tl.y + br.y) * 0.5f };
@@ -387,9 +397,7 @@ void render(ImDrawList* dl, const std::vector<PlayerInfo>& players,
         }
 
         if (cfg.draw_filled && cfg.box_style > 0) {
-
-            ImU32 top = (fill_col & 0x00FFFFFF) | ((ImU32)((((fill_col >> 24) & 0xFF) * 40) / 255) << 24);
-            dl->AddRectFilledMultiColor(tl, br, top, top, fill_col, fill_col);
+            dl->AddRectFilledMultiColor(tl, br, fill_top, fill_top, fill_col, fill_col);
         }
 
         auto box_glow = [&]() {

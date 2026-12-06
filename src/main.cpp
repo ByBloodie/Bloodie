@@ -139,6 +139,14 @@ static void position_reader_thread() {
             g_render_view = ve.render_view();
         }
 
+        // Tool/backpack scanning is the most read-heavy part of this thread,
+        // so only refresh it 4x per second instead of on every 5 ms tick.
+        static auto last_tool_scan = std::chrono::steady_clock::time_point{};
+        const auto tool_now = std::chrono::steady_clock::now();
+        const bool scan_tools =
+            tool_now - last_tool_scan >= std::chrono::milliseconds(250);
+        if (scan_tools) last_tool_scan = tool_now;
+
         {
             std::lock_guard<std::mutex> lock(g_players_mtx);
             for (auto& p : g_players_temp) {
@@ -184,6 +192,8 @@ static void position_reader_thread() {
                             p.joint_valid_mask = 0;
                             for (int i = 0; i < J_COUNT; i++) p.joint_prim[i] = 0;
                             p.seen_dead = false;
+                            p.weapon.clear();
+                            p.role = 0;
                         }
 
                         if (!p.joint_valid_mask) {
@@ -290,27 +300,30 @@ static void position_reader_thread() {
                             }
                         }
 
-                        p.role = 0;
+                        // Tool/backpack scanning walks Roblox instances (many
+                        // remote reads); a few times per second is plenty and
+                        // keeps this 5 ms thread cheap.
+                        if (scan_tools) {
+                            p.role = 0;
 
-                        RbxInstance player{p.player_ptr};
-                        RbxInstance backpack = player.find_child_by_class("Backpack");
-                        if (backpack.valid()) {
-                            for (auto& child : backpack.get_children()) {
-                                if (child.get_class() == "Tool") {
-                                    std::string t_name = child.get_name();
-                                    if (t_name == "Knife") {
-                                        p.role = 1;
-                                        break;
-                                    } else if (t_name == "Gun") {
-                                        p.role = 2;
-                                        break;
+                            RbxInstance player{p.player_ptr};
+                            RbxInstance backpack = player.find_child_by_class("Backpack");
+                            if (backpack.valid()) {
+                                for (auto& child : backpack.get_children()) {
+                                    if (child.get_class() == "Tool") {
+                                        std::string t_name = child.get_name();
+                                        if (t_name == "Knife") {
+                                            p.role = 1;
+                                            break;
+                                        } else if (t_name == "Gun") {
+                                            p.role = 2;
+                                            break;
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        p.weapon.clear();
-                        {
+                            p.weapon.clear();
                             RbxInstance character{char_ptr};
                             for (auto& child : character.get_children()) {
                                 if (child.get_class() != "Tool") continue;

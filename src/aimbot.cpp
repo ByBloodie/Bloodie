@@ -18,6 +18,8 @@
 #include <algorithm>
 #include <cfloat>
 #include <cstring>
+#include <cctype>
+#include <string>
 #include <cstdint>
 #include <cstdlib>
 #include <vector>
@@ -261,8 +263,24 @@ namespace aimbot {
         SendInput(1, &in, sizeof(INPUT));
     }
 
+    // Fast xorshift instead of rand(): no C runtime lock on the hot path.
     static float rand_signed() {
-        return (float)((rand() % 2001) - 1000) / 1000.f;
+        static uint32_t s = 0x9E3779B9u;
+        s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+        return (float)(s % 2001u) * 0.001f - 1.f;
+    }
+
+    // Case-insensitive substring test that does not allocate.
+    static bool contains_ci(const std::string& hay, const char* needle) {
+        const size_t nlen = std::strlen(needle);
+        if (!nlen || hay.size() < nlen) return false;
+        for (size_t i = 0; i + nlen <= hay.size(); ++i) {
+            size_t j = 0;
+            while (j < nlen &&
+                   std::tolower((unsigned char)hay[i + j]) == needle[j]) ++j;
+            if (j == nlen) return true;
+        }
+        return false;
     }
 
     // Free aim: moves the real crosshair with raw mouse input instead of
@@ -909,14 +927,11 @@ namespace aimbot {
                                 p.team_ptr && p.team_ptr == local_team) continue;
                             if (esp::cfg.aim_knocked_check && is_knocked(p)) continue;
 
-                            if (esp::cfg.trig_knife_check && !p.weapon.empty()) {
-                                std::string w = p.weapon;
-                                for (auto& ch : w) ch = (char)std::tolower((unsigned char)ch);
-                                if (w.find("knife")  != std::string::npos ||
-                                    w.find("bat")    != std::string::npos ||
-                                    w.find("hammer") != std::string::npos ||
-                                    w.find("melee")  != std::string::npos) continue;
-                            }
+                            if (esp::cfg.trig_knife_check && !p.weapon.empty() &&
+                                (contains_ci(p.weapon, "knife") ||
+                                 contains_ci(p.weapon, "bat")   ||
+                                 contains_ci(p.weapon, "hammer")||
+                                 contains_ci(p.weapon, "melee"))) continue;
                             Vec3 tpos = { p.position.x + p.velocity.x * pred * esp::cfg.aim_predict_xz,
                                           p.position.y + 0.5f + p.velocity.y * pred * esp::cfg.aim_predict_y,
                                           p.position.z + p.velocity.z * pred * esp::cfg.aim_predict_xz };
@@ -1008,6 +1023,7 @@ namespace aimbot {
                 }
 
                 PlayerInfo* best_target = nullptr;
+                AimPoint    best_ap{};
                 float best_score = FLT_MAX;
 
                 bool hold_mode = (esp::cfg.aim_lock || esp::cfg.aim_sticky) && locked_ptr != 0;
@@ -1098,6 +1114,7 @@ namespace aimbot {
                         if (score < best_score) {
                             best_score = score;
                             best_target = &p;
+                            best_ap = ap;
                         }
                     }
                     if (best_target && (esp::cfg.aim_lock || esp::cfg.aim_sticky)) {
@@ -1121,7 +1138,7 @@ namespace aimbot {
                 g_aim_target = best_target ? best_target->player_ptr : 0;
 
                 if (best_target) {
-                    AimPoint ap = pick_point(*best_target);
+                    AimPoint ap = best_ap.valid ? best_ap : pick_point(*best_target);
                     Vec2 p_screen = ap.valid ? ap.screen
                         : world_to_screen(vm, best_target->position, screen.x, screen.y);
 
